@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Greenhouse</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; background: #e9f1ec; color: #17352a; margin: 0; padding: 20px; }
+  main, form { max-width: 800px; margin: auto; }
+  form { max-width: 320px; display: grid; gap: 10px; margin-top: 15vh; }
+  input, button { font: inherit; padding: 10px; border: 1px solid #7a9b8a; border-radius: 6px; }
+  button { background: #1f6b4a; color: #fff; cursor: pointer; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .card { background: #fff; border-top: 4px solid #1f6b4a; border-radius: 6px; padding: 14px; }
+  .card b { display: block; font-size: 2rem; margin: 6px 0; }
+  .chart { background: #fff; padding: 10px; margin-top: 12px; border-radius: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<form id="loginForm">
+  <h1>Smart Greenhouse</h1>
+  <input type="email" id="email" placeholder="Email" required>
+  <input type="password" id="password" placeholder="Password" required>
+  <button>Login</button>
+  <p id="error" role="alert"></p>
+</form>
+
+<main id="dashboard" hidden>
+  <h1>Smart Greenhouse</h1>
+  <p id="updated">Menunggu data dari ESP32...</p>
+  <div class="grid">
+    <div class="card">Suhu<b id="temperature">--</b></div>
+    <div class="card">Kelembaban Udara<b id="humidity">--</b></div>
+    <div class="card">Kelembaban Tanah<b id="soil">--</b><span id="soilStatus"></span></div>
+    <div class="card">Cahaya<b id="light">--</b><span id="lightStatus"></span></div>
+    <div class="card">Status LED<b id="led">--</b><span id="mode"></span></div>
+  </div>
+  <p>
+    <button id="onBtn">Nyalakan LED</button>
+    <button id="offBtn">Matikan LED</button>
+    <button id="autoBtn">Mode otomatis</button>
+  </p>
+  <div class="chart"><canvas id="tempChart"></canvas></div>
+  <div class="chart"><canvas id="soilChart"></canvas></div>
+  <p><button id="logoutBtn">Logout</button></p>
+</main>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+const app = initializeApp({
+  apiKey: "AIzaSyDlM_S9U28XZXfkDbJ64X3MxDEMMV1VXys",
+  authDomain: "iot-m11-bcd31.firebaseapp.com",
+  databaseURL: "https://iot-m11-bcd31-default-rtdb.firebaseio.com",
+  projectId: "iot-m11-bcd31"
+});
+const auth = getAuth(app);
+const db = getDatabase(app);
+const $ = id => document.getElementById(id);
+let stop = [];
+
+function makeChart(id, label, color) {
+  return new Chart($(id), {
+    type: "line",
+    data: { labels: [], datasets: [{ label, data: [], borderColor: color }] }
+  });
+}
+const tempChart = makeChart("tempChart", "Suhu (°C)", "#c2512f");
+const soilChart = makeChart("soilChart", "Kelembaban tanah (%)", "#2368a2");
+
+function addPoint(chart, time, value) {
+  const d = chart.data;
+  d.labels.push(time);
+  d.datasets[0].data.push(value);
+  if (d.labels.length > 20) { d.labels.shift(); d.datasets[0].data.shift(); }
+  chart.update();
+}
+
+const level = (v, low, high) => v < 30 ? low : v <= 70 ? "Cukup" : high;
+const show = (v, unit) => v === undefined ? "--" : v + unit;
+
+function listen() {
+  stop.push(onValue(ref(db, "greenhouse/sensors"), snap => {
+    const d = snap.val();
+    if (!d) return;
+    const time = new Date(d.timestamp).toLocaleTimeString("id-ID");
+    $("temperature").textContent = show(d.temperature, " °C");
+    $("humidity").textContent = show(d.humidity, " %");
+    $("soil").textContent = show(d.soilMoisture, " %");
+    $("light").textContent = show(d.lightLevel, " %");
+    $("soilStatus").textContent = level(d.soilMoisture, "Kering", "Basah");
+    $("lightStatus").textContent = level(d.lightLevel, "Redup", "Terang");
+    $("led").textContent = d.led ? "ON" : "OFF";
+    $("updated").textContent = "Data terakhir: " + time;
+    addPoint(tempChart, time, d.temperature);
+    addPoint(soilChart, time, d.soilMoisture);
+  }, err => $("updated").textContent = "Gagal membaca data: " + err.message));
+
+  stop.push(onValue(ref(db, "greenhouse/control"), snap => {
+    $("mode").textContent = snap.val()?.manual ? "Mode manual" : "Mode otomatis";
+  }));
+}
+
+const control = (manual, led) =>
+  set(ref(db, "greenhouse/control"), { manual, led })
+    .catch(err => alert("Perintah gagal dikirim: " + err.message));
+$("onBtn").onclick = () => control(true, true);
+$("offBtn").onclick = () => control(true, false);
+$("autoBtn").onclick = () => control(false, false);
+
+$("loginForm").onsubmit = e => {
+  e.preventDefault();
+  $("error").textContent = "";
+  signInWithEmailAndPassword(auth, $("email").value, $("password").value)
+    .catch(err => $("error").textContent = "Login gagal. Periksa email dan password. (" + err.code + ")");
+};
+$("logoutBtn").onclick = () => signOut(auth);
+
+onAuthStateChanged(auth, user => {
+  stop.forEach(off => off());
+  stop = [];
+  $("loginForm").hidden = !!user;
+  $("dashboard").hidden = !user;
+  if (user) { $("password").value = ""; listen(); }
+});
+</script>
+</body>
+</html>
